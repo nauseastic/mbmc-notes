@@ -1,0 +1,6 @@
+django>=5,<7
+djangorestframework
+djangorestframework-simplejwt
+psycopg[binary]
+django-storages
+argon2-cffi
