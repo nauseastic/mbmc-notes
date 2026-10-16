@@ -83,3 +83,27 @@ def pending_upload_to(instance, filename):
     ext = os.path.splitext(filename or "")[1].lower()
     safe = f"{uuid.uuid4().hex}{ext}"
     return f"pending/{instance.submission_id}/{safe}"
+
+
+def move_file_to_published(submission_file):
+    """Move one SubmissionFile from pending/ to published/. Returns new relative key."""
+    import shutil
+
+    from django.conf import settings
+
+    old_rel = submission_file.file.name
+    if not old_rel.startswith("pending/"):
+        return old_rel
+    new_rel = "published/" + old_rel[len("pending/"):]
+    old_abs = os.path.join(settings.MEDIA_ROOT, old_rel)
+    new_abs = os.path.join(settings.MEDIA_ROOT, new_rel)
+    os.makedirs(os.path.dirname(new_abs), exist_ok=True)
+    shutil.move(old_abs, new_abs)
+    # remove now-empty pending/<submission_id>/ dir (best effort)
+    try:
+        os.rmdir(os.path.dirname(old_abs))
+    except OSError:
+        pass
+    submission_file.file.name = new_rel
+    submission_file.save(update_fields=["file"])
+    return new_rel

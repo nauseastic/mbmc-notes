@@ -15,3 +15,24 @@ class IsAdminUserOnly(BasePermission):
     def has_permission(self, request, view):
         user = request.user
         return bool(user and user.is_authenticated and (user.is_staff or user.is_superuser))
+
+
+class IsModeratorMode(BasePermission):
+    message = "Moderator mode required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated
+                and getattr(user, "is_verifier", False)):
+            return False
+        token = request.auth
+        mode = None
+        if token is not None:
+            try:
+                mode = token.get("mode")
+            except Exception:
+                try:
+                    mode = token.payload.get("mode")
+                except Exception:
+                    mode = None
+        return mode == "moderator"
