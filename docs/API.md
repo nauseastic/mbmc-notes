@@ -145,7 +145,17 @@ Permission failures return `403 {"detail": "<message>"}`:
 Anonymous limits are per IP; authenticated limits are per user. Exceeding a
 limit returns `429` with DRF's `{"detail": "Request was throttled. ..."}`.
 
-### 2.4 File rules (uploads)
+### 2.4 CORS
+
+Browser clients on a different origin (scheme + host + port) must be allowlisted
+in `DJANGO_CORS_ALLOWED_ORIGINS` (comma-separated, scheme included, no trailing
+slash). In `DEBUG` with the variable empty, any `http://localhost:<port>` or
+`http://127.0.0.1:<port>` origin is allowed. `Authorization` and `Content-Type`
+are allowed headers, preflight `OPTIONS` is handled, and `Content-Disposition` is
+exposed for downloads. Cookies are not used (`CORS_ALLOW_CREDENTIALS = false`).
+Same-origin deployments need no configuration.
+
+### 2.5 File rules (uploads)
 
 | Rule | Value |
 |---|---|

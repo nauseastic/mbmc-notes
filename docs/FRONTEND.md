@@ -17,30 +17,32 @@ practical wiring: auth, tokens, uploads, downloads, routing, and known gaps.
 
 Keep it in one place (e.g. `VITE_API_BASE_URL`) and never hard-code it in components.
 
-### 1.2 CORS — read this first
+### 1.2 Origins, CORS, and the dev proxy
 
-The backend does **not** send CORS headers. A browser app on
-`http://localhost:5173` cannot call `http://localhost:8000` directly. Two clean
-options:
+An **origin** is scheme + host + port. `http://localhost:5173` and
+`http://localhost:8000` are different origins even though both are on your
+machine. Browsers block cross-origin requests unless the API explicitly allows
+the origin (CORS).
 
-**Recommended for development — proxy through the dev server.** With Vite:
+**CORS is enabled in the backend.** In development (`DJANGO_DEBUG=1`) with
+`DJANGO_CORS_ALLOWED_ORIGINS` empty, any `http://localhost:<port>` or
+`http://127.0.0.1:<port>` origin is allowed — start Vite/React/Next on any local
+port and call the API directly. For any other origin, set it explicitly:
 
-```ts
-// vite.config.ts
-export default defineConfig({
-  server: {
-    proxy: {
-      "/api": "http://localhost:8000",
-    },
-  },
-});
+```bash
+# .env — comma-separated, include the scheme, no trailing slash
+DJANGO_CORS_ALLOWED_ORIGINS=http://localhost:5173,https://app.example.com
 ```
 
-Then call relative URLs (`/api/...`) and no CORS is involved.
+`Authorization` and `Content-Type` are allowed request headers, preflight
+(`OPTIONS`) requests are handled automatically, and `Content-Disposition` is
+exposed so the frontend can read download filenames. The API uses bearer tokens,
+not cookies, so `credentials` stays `false`.
 
-**Recommended for production — serve the SPA from the same origin.** Extend the
-Caddy config so the built frontend is served by Caddy and only `/api/*` and
-`/admin/*` are proxied to Django. Example once a frontend build exists:
+**What is "same origin"?** If the SPA is served at `https://notes.example.com`
+and calls `https://notes.example.com/api/...`, the browser sees one origin and no
+CORS is involved. This is the recommended production setup: serve the built SPA
+from Caddy and proxy only `/api/*` and `/admin/*` to Django:
 
 ```caddyfile
 notes.example.com {
@@ -60,9 +62,23 @@ notes.example.com {
 }
 ```
 
-If you must host the frontend on a different origin, the backend needs
-`django-cors-headers` plus a `CORS_ALLOWED_ORIGINS` setting — that is not
-implemented yet.
+**What is a Vite proxy?** An optional alternative to CORS. The browser calls the
+dev server (`localhost:5173/api/...`), and Vite forwards the request to Django
+server-side, so the browser never makes a cross-origin request:
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  server: {
+    proxy: {
+      "/api": "http://localhost:8000",
+    },
+  },
+});
+```
+
+With CORS now configured, you do **not** need the proxy — but it is still a
+perfectly good setup and lets you keep relative URLs in development.
 
 ### 1.3 Local data and tokens
 
@@ -521,7 +537,7 @@ only, but be considerate.
 
 | Gap | Impact |
 |---|---|
-| No CORS | Dev proxy or same-origin deploy required |
+| CORS is origin-allowlisted | Dev localhost works by default; any other frontend origin must be added to `DJANGO_CORS_ALLOWED_ORIGINS` |
 | No user list/search | Admin verifier screens need a `user_id` from Django admin |
 | No logout/revocation | Client-side token discard only (password reset revokes) |
 | No uploader cancel/edit | Pending items must be reviewed; rejected items are re-submitted |

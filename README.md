@@ -40,6 +40,7 @@ SQLite dev has one caveat: `select_for_update()` is a no-op there, so the
 |---|---|---|
 | `DJANGO_SECRET_KEY` / `DJANGO_DEBUG` / `DJANGO_ALLOWED_HOSTS` | core | insecure dev / `1` / `*` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | scheme + host for Django admin CSRF (prod) | unset |
+| `DJANGO_CORS_ALLOWED_ORIGINS` | frontend origins allowed to call the API directly | localhost any port in DEBUG, none in prod |
 | `POSTGRES_DB/USER/PASSWORD/HOST/PORT` | switch to Postgres when `POSTGRES_DB` set | SQLite `db.sqlite3` |
 | `EMAIL_HOST/PORT/USER/PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL` | SMTP; unset = console backend | console |
 | `CACHE_BACKEND` / `LOG_LEVEL` | throttle cache (`locmem`/file) / log verbosity | auto / `INFO` |
@@ -66,6 +67,13 @@ approve/reject notifications. With no `EMAIL_HOST`, Django prints emails to the
 console (good for dev). Production should use the college relay or a
 transactional provider with SPF/DKIM configured. Sending is synchronous, so a
 slow SMTP server adds latency to registration, reset, and moderation requests.
+
+**`DJANGO_CORS_ALLOWED_ORIGINS`** — only relevant when the frontend runs on a
+different origin than the API (e.g. `http://localhost:5173` during development or
+`https://app.example.com` in production). Comma-separated, scheme included. In
+`DEBUG` with the variable empty, any localhost port is allowed automatically.
+Same-origin deployments need nothing here. See `docs/FRONTEND.md` for a plain
+explanation of origins/CORS.
 
 ## Key rules
 

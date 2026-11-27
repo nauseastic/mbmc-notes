@@ -3,6 +3,7 @@ djangorestframework
 djangorestframework-simplejwt
 psycopg[binary]
 django-storages
+django-cors-headers
 argon2-cffi
 gunicorn
 whitenoise
