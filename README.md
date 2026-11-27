@@ -5,6 +5,13 @@ Faculty → Semester → Subject → notes|assignments, submit material,
 verifiers approve/reject in moderator mode. See `planning/` for the
 full requirements, data model, flows, and build plan.
 
+## Documentation
+
+- [`docs/API.md`](docs/API.md) — complete endpoint reference: auth, error
+  codes, rate limits, pagination, request/response shapes, curl examples.
+- [`docs/FRONTEND.md`](docs/FRONTEND.md) — frontend integration guide: token
+  handling, uploads/downloads, route map, TypeScript types, CORS notes.
+
 ## Quickstart
 
 ```bash
@@ -32,9 +39,33 @@ SQLite dev has one caveat: `select_for_update()` is a no-op there, so the
 | Var | Purpose | Default |
 |---|---|---|
 | `DJANGO_SECRET_KEY` / `DJANGO_DEBUG` / `DJANGO_ALLOWED_HOSTS` | core | insecure dev / `1` / `*` |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | scheme + host for Django admin CSRF (prod) | unset |
 | `POSTGRES_DB/USER/PASSWORD/HOST/PORT` | switch to Postgres when `POSTGRES_DB` set | SQLite `db.sqlite3` |
 | `EMAIL_HOST/PORT/USER/PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL` | SMTP; unset = console backend | console |
+| `CACHE_BACKEND` / `LOG_LEVEL` | throttle cache (`locmem`/file) / log verbosity | auto / `INFO` |
 | Media | local `media/pending/` (queue) + `media/published/` | S3-ready via django-storages later |
+
+### Configuration explained
+
+**`DOMAIN`** (production compose) — the public hostname Caddy serves. Caddy uses
+it to obtain a TLS certificate automatically and reverse-proxies to the app.
+It must match the DNS record, `DJANGO_ALLOWED_HOSTS`, and
+`DJANGO_CSRF_TRUSTED_ORIGINS`. Use `DOMAIN=:80` for a plain-HTTP local smoke
+test (`localhost` makes Caddy use an internal self-signed cert).
+
+**`DJANGO_SECRET_KEY`** — the server's cryptographic signing secret. Django uses
+it for signed sessions/cookies and CSRF protection, and SimpleJWT uses it as the
+default JWT signing key. If it leaks, tokens and sessions can be forged; if it
+changes, every existing session and JWT is invalidated (all users log in again).
+Generate a 50+ character random value, keep it only in `.env`/a secret manager,
+and never commit it. With `DJANGO_DEBUG=0` the app refuses to start while the
+dev placeholder is in place.
+
+**SMTP** — outbound email for verification links, password-reset links, and
+approve/reject notifications. With no `EMAIL_HOST`, Django prints emails to the
+console (good for dev). Production should use the college relay or a
+transactional provider with SPF/DKIM configured. Sending is synchronous, so a
+slow SMTP server adds latency to registration, reset, and moderation requests.
 
 ## Key rules
 
@@ -63,7 +94,8 @@ Backup DB + media:
 
 Monitoring: `GET /api/health` (no auth, DB-checked) and `GET /api/admin/queue-stats` (admin only).
 
-List endpoints are paginated (`?page=`, `?page_size=` up to 100).
+Submission and moderation lists are paginated (`?page=`, `?page_size=` up to 100);
+catalog and admin lists return plain arrays.
 
 ## Deploy (Docker + Caddy + Postgres)
 
@@ -86,7 +118,7 @@ publishes ports (80/443); the database and app stay on the internal network.
 
    ```bash
    docker compose -f docker-compose.prod.yml exec web python manage.py createsuperuser
-   docker compose -f docker-compose.prod.yml exec web python manage.py seed_catalog
+   docker compose -f docker-compose.prod.yml exec web python manage.py seed_catalog --demo
    ```
 
 4. Verify:
@@ -115,4 +147,4 @@ publishes ports (80/443); the database and app stay on the internal network.
 - **Media** is a named Docker volume and is never served directly; downloads go
   through the permission-checked `/api/files/<id>` endpoint.
 - **Upgrades:** `git pull && docker compose -f docker-compose.prod.yml up -d --build`.
-- **Local smoke test:** set `DOMAIN=localhost`, then open `http://localhost/api/health`.
+- **Local smoke test:** set `DOMAIN=:80`, then open `http://localhost/api/health`.
