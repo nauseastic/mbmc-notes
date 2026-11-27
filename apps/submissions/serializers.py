@@ -12,10 +12,8 @@ class SubmissionFileSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_url(self, obj):
-        try:
-            return obj.file.url if obj.file else None
-        except Exception:
-            return None
+        # Permission-checked download endpoint (never expose raw /media/ paths).
+        return f"/api/files/{obj.id}"
 
 
 class SubmissionSerializer(serializers.ModelSerializer):

@@ -107,3 +107,30 @@ def move_file_to_published(submission_file):
     submission_file.file.name = new_rel
     submission_file.save(update_fields=["file"])
     return new_rel
+
+
+def move_file_to_pending(published_rel):
+    """Filesystem-only reverse move used to roll back a failed approve. No DB writes."""
+    import shutil
+
+    from django.conf import settings
+
+    if not published_rel or not published_rel.startswith("published/"):
+        return published_rel
+    pending_rel = "pending/" + published_rel[len("published/"):]
+    old_abs = os.path.join(settings.MEDIA_ROOT, published_rel)
+    new_abs = os.path.join(settings.MEDIA_ROOT, pending_rel)
+    if not os.path.exists(old_abs):
+        return pending_rel
+    os.makedirs(os.path.dirname(new_abs), exist_ok=True)
+    shutil.move(old_abs, new_abs)
+    # restore pre-move directory state (best effort)
+    try:
+        os.rmdir(os.path.dirname(old_abs))
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(os.path.dirname(old_abs)))
+    except OSError:
+        pass
+    return pending_rel

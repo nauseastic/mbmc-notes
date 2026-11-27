@@ -1,11 +1,14 @@
 from django.db import transaction
+from django.http import FileResponse
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from rest_framework import generics, status, throttling
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.catalog.models import Folder
-from core.permissions import IsVerified
+from apps.moderation.models import ModeratorScope
+from core.pagination import StandardPagination
+from core.permissions import IsVerified, is_moderator_mode
 from core.storage import (
     QUEUE_FULL_MESSAGE,
     QUEUE_LIMIT_BYTES,
@@ -43,6 +46,8 @@ def _clean_uploads(uploaded_files):
 
 class SubmitView(APIView):
     permission_classes = [IsVerified]
+    throttle_classes = [throttling.ScopedRateThrottle]
+    throttle_scope = "submit"
 
     def post(self, request, folder_id):
         folder = get_object_or_404(Folder, id=folder_id)
@@ -85,24 +90,26 @@ class SubmitView(APIView):
         return Response(SubmissionSerializer(sub).data, status=201)
 
 
-class FolderItemsView(APIView):
+class FolderItemsView(generics.ListAPIView):
     """Published view: approved submissions only."""
     permission_classes = [IsVerified]
+    serializer_class = SubmissionSerializer
+    pagination_class = StandardPagination
 
-    def get(self, request, folder_id):
-        folder = get_object_or_404(Folder, id=folder_id)
-        qs = (Submission.objects.filter(folder=folder, status=Submission.STATUS_APPROVED)
-              .select_related("uploader").prefetch_related("files").order_by("-created_at"))
-        return Response(SubmissionSerializer(qs, many=True).data)
+    def get_queryset(self):
+        folder = get_object_or_404(Folder, id=self.kwargs["folder_id"])
+        return (Submission.objects.filter(folder=folder, status=Submission.STATUS_APPROVED)
+                .select_related("uploader").prefetch_related("files").order_by("-created_at"))
 
 
-class MySubmissionsView(APIView):
+class MySubmissionsView(generics.ListAPIView):
     permission_classes = [IsVerified]
+    serializer_class = SubmissionSerializer
+    pagination_class = StandardPagination
 
-    def get(self, request):
-        qs = (Submission.objects.filter(uploader=request.user)
-              .prefetch_related("files").order_by("-created_at"))
-        return Response(SubmissionSerializer(qs, many=True).data)
+    def get_queryset(self):
+        return (Submission.objects.filter(uploader=self.request.user)
+                .select_related("uploader").prefetch_related("files").order_by("-created_at"))
 
 
 class MySubmissionDetailView(APIView):
@@ -118,3 +125,33 @@ def queue_full_response():
     return Response(
         {"code": "QUEUE_FULL", "detail": QUEUE_FULL_MESSAGE},
         status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class FileDownloadView(APIView):
+    """Stream a file after permission check. 404 for hidden/foreign files."""
+    permission_classes = [IsVerified]
+    throttle_classes = [throttling.ScopedRateThrottle]
+    throttle_scope = "download"
+
+    def get(self, request, file_id):
+        sf = get_object_or_404(
+            SubmissionFile.objects.select_related(
+                "submission__folder", "submission__uploader"), id=file_id)
+        sub = sf.submission
+        user = request.user
+        allowed = (
+            sub.status == Submission.STATUS_APPROVED
+            or sub.uploader_id == user.id
+            or (sub.status in (Submission.STATUS_PENDING, Submission.STATUS_REJECTED)
+                and is_moderator_mode(request)
+                and ModeratorScope.objects.filter(
+                    user=user, folder=sub.folder).exists())
+        )
+        if not allowed:
+            return Response({"detail": "Not found."}, status=404)
+        try:
+            handle = sf.file.open("rb")
+        except Exception:
+            return Response({"detail": "Not found."}, status=404)
+        return FileResponse(handle, content_type=sf.mime or "application/octet-stream",
+                            as_attachment=True, filename=sf.original_name)

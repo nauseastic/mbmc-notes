@@ -133,17 +133,69 @@ class ListingTests(TestCase):
         # bob sees none of alice's
         cb = APIClient()
         cb.force_authenticate(user=self.bob)
-        self.assertEqual(cb.get("/api/me/submissions").json(), [])
+        self.assertEqual(cb.get("/api/me/submissions").json()["results"], [])
         # bob gets 404 on alice's detail (no leak)
         self.assertEqual(cb.get(f"/api/me/submissions/{sub_id}").status_code, 404)
         # alice sees hers
-        self.assertEqual(len(c.get("/api/me/submissions").json()), 1)
+        self.assertEqual(len(c.get("/api/me/submissions").json()["results"]), 1)
         self.assertEqual(c.get(f"/api/me/submissions/{sub_id}").status_code, 200)
 
         # pending not in published items
         self.assertEqual(
-            c.get(f"/api/folders/{self.folder.id}/items").json(), [])
+            c.get(f"/api/folders/{self.folder.id}/items").json()["results"], [])
         Submission.objects.filter(id=sub_id).update(status="approved")
-        items = c.get(f"/api/folders/{self.folder.id}/items").json()
+        items = c.get(f"/api/folders/{self.folder.id}/items").json()["results"]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["status"], "approved")
+
+
+class DownloadTests(TestCase):
+    def setUp(self):
+        self.folder = make_folder()
+        self.alice = make_user("a@test.com")
+        self.bob = make_user("b@test.com")
+        c = APIClient()
+        c.force_authenticate(user=self.alice)
+        r = c.post(f"/api/folders/{self.folder.id}/submissions",
+                   {"title": "D", "files": [pdf_file()]},
+                   format="multipart")
+        self.assertEqual(r.status_code, 201)
+        self.sub_id = r.json()["id"]
+        self.file_id = r.json()["files"][0]["id"]
+        self.assertEqual(r.json()["files"][0]["url"], f"/api/files/{self.file_id}")
+
+    def _get(self, user=None, token=None):
+        c = APIClient()
+        if token:
+            c.credentials(HTTP_AUTHORIZATION="Bearer " + token)
+        elif user:
+            c.force_authenticate(user=user)
+        return c.get(f"/api/files/{self.file_id}")
+
+    def test_pending_hidden_from_others_owner_allowed(self):
+        self.assertEqual(self._get(user=self.bob).status_code, 404)
+        r = self._get(user=self.alice)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"%PDF", b"".join(r.streaming_content))
+
+    def test_approved_visible_to_any_verified(self):
+        Submission.objects.filter(id=self.sub_id).update(status="approved")
+        r = self._get(user=self.bob)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Disposition"], "attachment; filename=\"a.pdf\"")
+
+    def test_scoped_moderator_can_preview_pending(self):
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        from apps.moderation.models import ModeratorScope
+        mod = make_user("m@test.com")
+        mod.is_verifier = True
+        mod.save(update_fields=["is_verifier"])
+        ModeratorScope.objects.create(user=mod, folder=self.folder)
+        t = AccessToken.for_user(mod)
+        t["mode"] = "moderator"
+        self.assertEqual(self._get(token=str(t)).status_code, 200)
+
+    def test_unverified_forbidden(self):
+        u = make_user("u@test.com", verified=False)
+        self.assertEqual(self._get(user=u).status_code, 403)

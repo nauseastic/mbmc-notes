@@ -1,6 +1,38 @@
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from .models import EmailVerificationToken, PasswordResetToken, User
+
+
+class TokenInvalidationTests(TestCase):
+    def test_password_reset_invalidates_old_tokens(self):
+        u = User.objects.create_user(
+            email="pv@test.com", password="password123", is_verified=True)
+        c = APIClient()
+        r = c.post("/api/auth/login", {"email": "pv@test.com", "password": "password123"})
+        self.assertEqual(r.status_code, 200)
+        old_access = r.json()["access"]
+        old_refresh = r.json()["refresh"]
+
+        # old tokens work before reset
+        c_old = APIClient()
+        c_old.credentials(HTTP_AUTHORIZATION="Bearer " + old_access)
+        self.assertEqual(c_old.get("/api/auth/me").status_code, 200)
+
+        tok = PasswordResetToken.create_for(u)
+        r = APIClient().post("/api/auth/reset-password",
+                             {"token": tok.token, "new_password": "newpass123"})
+        self.assertEqual(r.status_code, 200)
+
+        # old access + refresh are now rejected, new login works
+        self.assertEqual(c_old.get("/api/auth/me").status_code, 401)
+        r = APIClient().post("/api/auth/refresh", {"refresh": old_refresh})
+        c_new = APIClient()
+        c_new.credentials(HTTP_AUTHORIZATION="Bearer " + r.json()["access"])
+        self.assertEqual(c_new.get("/api/auth/me").status_code, 401)
+        r = APIClient().post("/api/auth/login",
+                             {"email": "pv@test.com", "password": "newpass123"})
+        self.assertEqual(r.status_code, 200)
 
 
 class AuthFlowTests(TestCase):

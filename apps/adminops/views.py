@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import User
-from apps.catalog.models import Folder, Subject
+from apps.catalog.models import Faculty, Folder, Subject
 from apps.moderation.models import ModeratorScope
 from apps.submissions.models import QueueCounter, Submission
 from core.permissions import IsAdminUserOnly
@@ -59,7 +59,8 @@ class ResetVerifierPasswordView(APIView):
             return Response({"code": "VALIDATION_ERROR", "detail": list(e.messages)},
                             status=400)
         user.set_password(new_password)
-        user.save(update_fields=["password"])
+        user.token_version += 1  # invalidate all previously issued JWTs
+        user.save(update_fields=["password", "token_version"])
         return Response({"detail": "Password updated."})
 
 
@@ -98,6 +99,27 @@ class GrantSubjectScopesView(APIView):
             return Response({"detail": "Subject not found."}, status=404)
         created = 0
         for f in Folder.objects.filter(subject=subject):
+            _, was_created = ModeratorScope.objects.get_or_create(
+                user=user, folder=f, defaults={"granted_by": request.user})
+            created += was_created
+        return Response({"granted": created,
+                         "total": ModeratorScope.objects.filter(user=user).count()})
+
+
+class GrantFacultyScopesView(APIView):
+    permission_classes = [IsAdminUserOnly]
+
+    def post(self, request):
+        user = _get_user(request.data.get("user_id"))
+        if user is None:
+            return Response({"detail": "User not found."}, status=404)
+        try:
+            faculty = Faculty.objects.get(id=request.data.get("faculty_id"))
+        except (Faculty.DoesNotExist, ValueError, TypeError):
+            return Response({"detail": "Faculty not found."}, status=404)
+        created = 0
+        folders = Folder.objects.filter(subject__semester__faculty=faculty)
+        for f in folders:
             _, was_created = ModeratorScope.objects.get_or_create(
                 user=user, folder=f, defaults={"granted_by": request.user})
             created += was_created

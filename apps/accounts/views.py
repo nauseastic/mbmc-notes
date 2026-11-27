@@ -23,6 +23,7 @@ def _tokens_for(user, mode="normal"):
     refresh = RefreshToken.for_user(user)
     refresh["mode"] = mode
     refresh["is_verifier"] = user.is_verifier
+    refresh["tv"] = user.token_version
     return {"refresh": str(refresh), "access": str(refresh.access_token)}
 
 
@@ -159,7 +160,8 @@ class ResetPasswordView(APIView):
         tok.used_at = timezone.now()
         tok.save(update_fields=["used_at"])
         tok.user.set_password(s.validated_data["new_password"])
-        tok.user.save(update_fields=["password"])
+        tok.user.token_version += 1  # invalidate all previously issued JWTs
+        tok.user.save(update_fields=["password", "token_version"])
         return Response({"detail": "Password reset."})
 
 

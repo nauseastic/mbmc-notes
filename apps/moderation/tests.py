@@ -1,8 +1,11 @@
 import os
+import shutil
+import tempfile
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
@@ -34,6 +37,13 @@ def pdf(name="a.pdf"):
 
 class ModerationTests(TestCase):
     def setUp(self):
+        # Isolate file storage per test so media/ leftovers never interfere.
+        self._tmp_media = tempfile.mkdtemp(prefix="mbmc-test-media-")
+        self.addCleanup(shutil.rmtree, self._tmp_media, ignore_errors=True)
+        self._media_override = override_settings(MEDIA_ROOT=self._tmp_media)
+        self._media_override.enable()
+        self.addCleanup(self._media_override.disable)
+
         fac = Faculty.objects.create(name="Sci", code="SCI")
         sem = Semester.objects.create(faculty=fac, number=1)
         sub = Subject.objects.create(semester=sem, name="Physics", code="PHY101")
@@ -48,11 +58,12 @@ class ModerationTests(TestCase):
         self.vc = APIClient()
         self.vc.credentials(HTTP_AUTHORIZATION="Bearer " + mod_token(self.verifier))
 
-    def _submit(self, folder):
+    def _submit(self, folder, n=1):
         c = APIClient()
         c.force_authenticate(user=self.uploader)
+        files = [pdf(f"f{i}.pdf") for i in range(n)]
         r = c.post(f"/api/folders/{folder.id}/submissions",
-                   {"title": "T", "files": [pdf()]}, format="multipart")
+                   {"title": "T", "files": files}, format="multipart")
         self.assertEqual(r.status_code, 201)
         return r.json()["id"]
 
@@ -61,10 +72,11 @@ class ModerationTests(TestCase):
         self._submit(self.folder_b)
         r = self.vc.get("/api/moderation/queue")
         self.assertEqual(r.status_code, 200)
-        ids = [x["id"] for x in r.json()]
+        results = r.json()["results"]
+        ids = [x["id"] for x in results]
         self.assertIn(ida, ids)
         self.assertEqual(len(ids), 1)
-        item = [x for x in r.json() if x["id"] == ida][0]
+        item = [x for x in results if x["id"] == ida][0]
         self.assertIn("SCI/", item["directory_path"])
         self.assertEqual(item["uploader"], "up@test.com")
 
@@ -93,7 +105,7 @@ class ModerationTests(TestCase):
         self.assertGreater(before, 0)
         old_rel = Submission.objects.get(id=ida).files.first().file.name
         self.assertTrue(old_rel.startswith("pending/"))
-        old_abs = os.path.join("media", old_rel)
+        old_abs = os.path.join(settings.MEDIA_ROOT, old_rel)
         r = self.vc.post(f"/api/moderation/submissions/{ida}/approve")
         self.assertEqual(r.status_code, 200)
         sub = Submission.objects.get(id=ida)
@@ -105,10 +117,26 @@ class ModerationTests(TestCase):
         self.assertEqual(ModerationLog.objects.filter(
             submission=sub, action="approve").count(), 1)
         # visible in published items; second approve -> 404
-        items = self.vc.get(f"/api/folders/{self.folder_a.id}/items").json()
+        items = self.vc.get(f"/api/folders/{self.folder_a.id}/items").json()["results"]
         self.assertEqual(len(items), 1)
         self.assertEqual(
             self.vc.post(f"/api/moderation/submissions/{ida}/approve").status_code, 404)
+
+    def test_decisions_email_uploader(self):
+        from django.core import mail
+        ida = self._submit(self.folder_a)
+        mail.outbox.clear()
+        self.vc.post(f"/api/moderation/submissions/{ida}/approve")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("approved", mail.outbox[0].subject)
+        self.assertEqual(mail.outbox[0].to, ["up@test.com"])
+
+        id2 = self._submit(self.folder_a)
+        mail.outbox.clear()
+        self.vc.post(f"/api/moderation/submissions/{id2}/reject", {"reason": "dup"})
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("rejected", mail.outbox[0].subject)
+        self.assertIn("dup", mail.outbox[0].body)
 
     def test_reject_requires_reason_and_sets_purge(self):
         ida = self._submit(self.folder_a)
@@ -125,7 +153,8 @@ class ModerationTests(TestCase):
         self.assertTrue(timedelta(days=2) < delta < timedelta(days=4))
         self.assertEqual(QueueCounter.objects.get(id=1).pending_bytes, 0)
         # files kept until purge; uploader sees reason
-        self.assertTrue(os.path.exists(os.path.join("media", sub.files.first().file.name)))
+        self.assertTrue(os.path.exists(
+            os.path.join(settings.MEDIA_ROOT, sub.files.first().file.name)))
         c = APIClient()
         c.force_authenticate(user=self.uploader)
         mine = c.get(f"/api/me/submissions/{ida}").json()
@@ -141,4 +170,36 @@ class ModerationTests(TestCase):
         from django.core.management import call_command
         call_command("purge_rejected")
         self.assertFalse(Submission.objects.filter(id=ida).exists())
-        self.assertFalse(os.path.exists(os.path.join("media", rel)))
+        self.assertFalse(os.path.exists(os.path.join(settings.MEDIA_ROOT, rel)))
+
+    def test_approve_rollback_keeps_files_pending(self):
+        import unittest.mock as mock
+
+        ida = self._submit(self.folder_a, n=2)
+        sub = Submission.objects.get(id=ida)
+        self.assertEqual(sub.files.count(), 2)
+        before = QueueCounter.objects.get(id=1).pending_bytes
+        from core.storage import move_file_to_published as real_move
+
+        calls = {"n": 0}
+
+        def flaky(sf):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("simulated disk failure")
+            return real_move(sf)
+
+        with mock.patch("apps.moderation.views.move_file_to_published",
+                        side_effect=flaky):
+            with self.assertRaises(RuntimeError):
+                self.vc.post(f"/api/moderation/submissions/{ida}/approve")
+
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, "pending")
+        self.assertEqual(QueueCounter.objects.get(id=1).pending_bytes, before)
+        for f in sub.files.all():
+            self.assertTrue(f.file.name.startswith("pending/"))
+            self.assertTrue(os.path.exists(
+                os.path.join(settings.MEDIA_ROOT, f.file.name)))
+        self.assertFalse(os.path.exists(
+            os.path.join(settings.MEDIA_ROOT, "published", str(ida))))
