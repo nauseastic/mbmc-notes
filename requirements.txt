@@ -4,3 +4,5 @@ djangorestframework-simplejwt
 psycopg[binary]
 django-storages
 argon2-cffi
+gunicorn
+whitenoise

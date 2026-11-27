@@ -1,0 +1,7 @@
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# m h dom mon dow user command
+0 3 * * * root cd /app && python manage.py purge_rejected >> /proc/1/fd/1 2>&1
+30 3 * * * root cd /app && python manage.py cleanup_tokens >> /proc/1/fd/1 2>&1
+0 4 * * * root cd /app && /app/scripts/backup.sh /backups >> /proc/1/fd/1 2>&1

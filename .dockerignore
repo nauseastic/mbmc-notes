@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+__pycache__
+*.py[cod]
+db.sqlite3
+media/
+staticfiles/
+backups/
+.cache/
+.venv/
+venv/
+planning/
+README.md
